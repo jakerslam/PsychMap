@@ -1,9 +1,20 @@
 # Agent integration
 
-Use the stdio configuration in the README or authenticated POST /mcp. Treat tool responses as sensitive and never log them by default. Request only the capabilities, domains and purposes actually needed.
+Use authenticated MCP over POST /mcp or the stdio bridge in the README. Grant each application only the domains, purposes and capabilities it needs. Request read and write permissions independently. Owners can revoke grants through DELETE /v1/grants/:id.
 
-Retrieve `get_model_context` before work where personal preferences are relevant. Returned constructs are interpretations; respect review status and uncertainty. Submit only useful, attributed human statements with a stable external_source_id. Never label autonomous agent behavior as human endorsement. Submit a source only with explicit permission. Use request_analysis or process_source only with a separate analysis grant. A write-only submission is stored but not automatically analyzed.
+At the start of a relevant interaction, call get_model_context with a narrow purpose, domains, query and item limit. Treat results as provisional context. During conversation, submit durable, attributed human statements only when useful and authorized. Preserve exact excerpts and context. Use submit_source for attributed messages and process_source with a separate analysis grant. Poll get_submission_status for completion. Do not treat assistant responses as human endorsement.
 
-For Proxy, supply the returned JSON as contextual input, not execution authority. Preserve the distinction between human statements and autonomous Proxy output. Do not ingest uncorrected Proxy messages as preferences. Revoked or expired grants must cause clients to stop using the service; revocation cannot recall prior disclosures.
+When uncertain, ask the individual or retain a provisional hypothesis. Human corrections should enter the owner review workflow. Never bypass denied access or submit sensitive material without approval.
 
-Example REST query: POST /v1/context/compiled with bearer identity and JSON `{"purpose":"coding","domains":["preferences"],"query":"prototypes","max_items":8}`. This requires read_domain. The older /v1/context/query requires read_observations. Owner review and source deletion are local workspace operations.
+For Proxy, use the returned context as input without expanding execution authority. A human correction can be submitted as attributed evidence when authorized. Retrieve context again after processing and owner review. Uncorrected Proxy output is not evidence of the human's preferences.
+
+## Reusable agent instruction
+
+Retrieve narrowly scoped PsychMap context only when relevant and authorized. Treat interpretations as uncertain. Ask for clarification when context is insufficient. Submit useful human statements with their exact attribution and purpose. Respect refusals, restrictions and revocation. Never infer endorsement from your own output.
+
+## Example
+
+POST /v1/context/compiled with a bearer token and JSON:
+`{"purpose":"coding","domains":["preferences"],"query":"prototypes","max_items":8}`.
+
+For synthesis, the owner or an app with request_analysis, read_observations and read_domain can POST /v1/analysis/synthesize with domains and purpose. The default provider uses narrow deterministic rules. The optional llm provider requires owner access and configured model credentials. Inspect results via POST /v1/insights/query.

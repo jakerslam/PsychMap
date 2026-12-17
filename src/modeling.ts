@@ -33,6 +33,9 @@ export function applyProposals(subject: string, observations: Observation[], pro
   const run: Run = { id: randomUUID(), subject, engine: engine.id, version: engine.version, observationIds: [...allowed], constructIds: [], createdAt: new Date().toISOString() };
   const added: Construct[] = [];
   for (const p of parsed) {
+    // Rejected interpretations and reviewed evidence must survive historical reprocessing.
+    if (existing.some(c=>c.subject===subject && c.status==="rejected" &&
+      (c.name.toLowerCase()===p.name.toLowerCase() || c.evidenceIds.some(id=>p.evidenceIds.includes(id))))) continue;
     const match = [...existing, ...added].find(c => c.subject === subject && c.domain === p.domain && c.type === p.type &&
       c.name.toLowerCase() === p.name.toLowerCase() && JSON.stringify(c.contexts) === JSON.stringify(p.contexts) && c.status !== "rejected");
     if (match) {

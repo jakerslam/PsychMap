@@ -6,8 +6,12 @@ export function createMcp(run: (op: string, args: Record<string, unknown>) => Pr
   const server = new McpServer({ name: "psychmap", version: "0.1.0" });
   const result = async (op: string, args: Record<string, unknown>) => {
     try { return { content: [{ type: "text" as const, text: JSON.stringify(await run(op, args)) }] }; }
-    catch { return { isError: true, content: [{ type: "text" as const, text: "Request denied or invalid" }] }; }
+    catch { return { isError: true, content: [{ type: "text" as const, text: JSON.stringify({version:1,code:"request_denied_or_invalid"}) }] }; }
   };
+  server.registerTool("get_profile",{description:"Retrieve a scoped provisional profile.",inputSchema:contextInput.shape},args=>result("compiled",args));
+  server.registerTool("get_uncertainties",{description:"Retrieve qualitative uncertainty for scoped interpretations.",inputSchema:contextInput.shape},args=>result("uncertainties",args));
+  server.registerTool("get_recent_changes",{description:"Retrieve current scoped interpretations for review.",inputSchema:contextInput.shape},args=>result("changes",args));
+  server.registerTool("get_open_questions",{description:"Retrieve optional exploration questions with explicit exploration permission.",inputSchema:{domains:contextInput.shape.domains,purpose:z.string().min(1)}},args=>result("questions",args));
   server.registerTool("get_submission_status", {description:"Inspect the status of your submission.",inputSchema:{id:z.string().uuid()}}, args=>result("status",args));
   server.registerTool("process_source", {description:"Process a stored source with separate analysis permission.",inputSchema:{id:z.string().uuid(),purpose:z.string().min(1)}}, args=>result("process",args));
   server.registerTool("submit_source", { description: "Store an attributed conversation for authorized processing.", inputSchema: {source:sourceInput, purpose:z.string().min(1)} }, args => result("source", args));

@@ -40,3 +40,9 @@ Grant a different reader `read_domain` for the same purpose and domain. Call `su
 The encrypted PostgreSQL state is still a single transactionally locked envelope, not a normalized multi-tenant production database. Analysis currently runs synchronously; no durable job queue or automatic recovery worker exists. Constructs have basic revision records and conservative deletion, not a full dependency graph or snapshot rollback. OIDC, production key management, full grant administration, structured export and a complete security review remain outstanding. Production startup is disabled. Do not use real sensitive or clinical information.
 
 See [architecture](docs/architecture.md), [security](docs/security.md), and [roadmap](docs/roadmap.md).
+
+## Phase 3 development
+
+After applying migrations, import an existing envelope with `node --env-file=.env --import tsx src/import-legacy.ts` while old writers are stopped. Keep a backup and the original key. See [architecture](docs/architecture.md), [security](docs/security.md), and the [implementation report](docs/phase3-report.md).
+
+Processing is queued and handled by the server worker. Use the Psych Map synthesis button for the initial deterministic synthesis. See [evaluation](docs/evaluation.md) and [future record boundaries](docs/clinical-boundaries.md).

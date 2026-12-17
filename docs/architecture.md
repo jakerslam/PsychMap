@@ -1,11 +1,19 @@
 # Architecture
 
-The core authorization service is shared by REST and MCP. Identity is derived from a development bearer adapter, not request subject IDs. Grants independently scope capability, subject, application, domain, purpose and expiry.
+PsychMap remains an independent TypeScript service. REST and MCP share the PsychMap authorization and evidence services. The React workspace is a development client.
 
-Sources are encrypted with AES-256-GCM and retained separately from observations and constructs. Conversation messages preserve roles and IDs. Extractors return validated observations with exact source excerpts; only human-role messages qualify. Mock extraction is deterministic; the optional OpenAI-compatible adapter requires explicit configuration. Extraction is not proof of the truth of a self-report.
+## Persistence
 
-The starter domain list is an engineering taxonomy, not a validated psychometric framework. The organizer builds provisional constructs referencing observation IDs. It reuses exact matches within a domain, type and context. Owner review records an encrypted correction source and prior description; reprocessing conservatively preserves reviewed constructs. Deleting a source removes dependent observations and entire affected constructs and runs.
+Migrations 001–004 retain the original encrypted envelope and introduce subject-scoped records with relational projections for sources, messages, observations, constructs, evidence links, relationships, grants, runs and jobs. Foreign keys enforce subject ownership on the projected evidence graph. Payloads remain encrypted per record. The store currently loads a subject's records and rebuilds projections on writes. This removes the global lock but still serializes writes per subject and needs incremental SQL queries and fuller normalization before scale.
 
-The React workspace uses Cytoscape for focused domain/construct visualization. MCP and REST share the same core services. Context compilation checks domain scope and verifies every linked observation is in scope before returning a construct. The original observation context endpoint is separate and requires its own capability.
+Run migrations, then run `node --env-file=.env --import tsx src/import-legacy.ts` with the original key. Import is transactional per subject and rejects conflicting IDs. It retains the original envelope. Stop old writers before migration. Back up the database and key separately first. Validate counts, source decryption and evidence links in a restored copy. If import fails, preserve both stores, investigate conflicts, and restore a backup into a separate database for recovery. Do not switch back to an older snapshot without accounting for subsequent writes. Imported conversation domains are backfilled from encrypted sources.
 
-PostgreSQL holds one encrypted state row, locked for each transaction. Drizzle is initialized but normalized relational tables and RLS are not yet implemented. This makes the prototype easy to inspect but serializes all writes and is unsuitable for scale. Processing currently runs in the transaction; external inference can hold the lock up to its timeout. Move to durable jobs and normalized tables before expanding use.
+## Processing
+
+Submission persists sources. An authorized process request enqueues a durable job. Server workers claim leases, recheck permissions, extract outside the database transaction and recheck before applying results. Failed attempts retry up to three times. Expired leases can be reclaimed. Deletion cancels pending jobs. External inference already transmitted cannot be recalled.
+
+## Intelligence
+
+The extraction adapter validates speaker references and exact excerpts and records offsets. These checks cannot establish semantic entailment. The synthesis endpoint retrieves a bounded authorized set and proposes operations using deterministic rules or an optional OpenAI-compatible model. Operations are validated against current subject, domain and evidence references. The initial rule recognizes bounded experimentation and is deliberately narrow. Proposed relationships and hypotheses remain provisional. Qualifications are stored as hypotheses for review. The operation layer does not yet implement merge, split or temporal revision.
+
+The source vault remains separate from derived records. Rejected constructs block conservative reprocessing of their evidence. Source deletion invalidates affected constructs, relationships, hypotheses and runs. Full versioned snapshots, deletion-aware rollback and independent correction replay remain future work.

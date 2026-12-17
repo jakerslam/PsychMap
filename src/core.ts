@@ -1,27 +1,31 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { sourceInput, validateExtraction, mockExtractor, type Extractor } from "./intelligence.js";
+import { validateOperations, type Relationship, type Hypothesis, type Operation, type SynthesisProvider } from "./synthesis.js";
 import { applyProposals, mockOrganizer, type Construct, type Run } from "./modeling.js";
 
 import { domain } from "./domains.js";
 export { domain, domains } from "./domains.js";
-export const capability = z.enum(["read_profile","read_domain","read_observations","read_excerpts","read_sources","submit_observations","submit_sources","propose_hypotheses","propose_corrections","request_analysis","export"]);
+export const capability = z.enum(["read_profile","read_domain","read_observations","read_excerpts","read_sources","submit_observations","submit_sources","propose_hypotheses","propose_corrections","request_analysis","explore","export"]);
 export const observationInput = z.object({
   statement: z.string().min(1).max(4000), source_excerpt: z.string().min(1).max(4000),
   observation_type: z.enum(["explicit_self_report","directly_recorded_choice","human_correction","stated_preference","reported_experience","documented_action","assessment_result","professional_observation","ai_generated_inference","third_party_report"]),
   domain, context: z.string().max(500).default(""), external_source_id: z.string().min(1).max(250)
 }).strict();
 export const contextInput = z.object({ purpose: z.string().min(1).max(300), domains: z.array(domain).min(1), query: z.string().max(2000).default(""), max_items: z.number().int().min(1).max(50).default(12) }).strict();
+export const sensitivities=["ordinary","sensitive","highly_sensitive","restricted_professional","restricted_clinical"] as const;
+export type Sensitivity=typeof sensitivities[number];
 export const grantInput = z.object({
-  app: z.string().min(1), capabilities: z.array(capability).min(1), domains: z.array(domain).min(1),
+  maxSensitivity:z.enum(sensitivities).default("sensitive"), app: z.string().min(1), capabilities: z.array(capability).min(1), domains: z.array(domain).min(1),
   purposes: z.array(z.string().min(1)).min(1), expiresAt: z.string().datetime(),
 }).strict();
 export type Identity = { subject: string; app: string; owner?: boolean };
 export type Grant = z.infer<typeof grantInput> & { id: string; subject: string; revoked: boolean };
-export type Observation = z.infer<typeof observationInput> & { id: string; subject: string; app: string; sourceId: string; createdAt: string; status: "proposed" | "confirmed" | "rejected"; engine: string };
-export type Source = { id: string; subject: string; app: string; hash: string; encrypted: string; externalId: string; createdAt: string; version: 1; kind?: "conversation"; processing?: "queued" | "applied" | "failed"; runId?: string };
+export type Observation = z.infer<typeof observationInput> & { id: string; subject: string; app: string; sourceId: string; createdAt: string; status: "proposed" | "confirmed" | "rejected"; engine: string; provenance?: {attribution:"imported_human"|"agent_reported"|"direct_owner_submission"|"ai_interpretation"; claimedType:string; messageId?:string; start?:number; end?:number; acquiredAt:string; extractionRun?:string} };
+export type Source = { id: string; subject: string; app: string; hash: string; encrypted: string; externalId: string; createdAt: string; version: 1; purpose?:string; sensitivity?:Sensitivity; restrictedApps?:string[]; processingAllowed?:boolean; domain?: z.infer<typeof domain>; kind?: "conversation"; processing?: "queued" | "applied" | "failed"; runId?: string };
 export type Audit = { id: string; subject: string; app: string; operation: string; allowed: boolean; at: string };
-export type State = { grants: Grant[]; sources: Source[]; observations: Observation[]; audit: Audit[]; constructs?: Construct[]; runs?: Run[] };
+export type Job = { id:string; subject:string; sourceId:string; app:string; purpose:string; status:"queued"|"claimed"|"processing"|"awaiting_review"|"applied"|"failed"|"retrying"|"cancelled"|"permission_revoked"; attempts:number; lease?:string; leaseUntil?:number; error?:string };
+export type State = { relationships?: Relationship[]; hypotheses?: Hypothesis[]; jobs?: Job[]; grants: Grant[]; sources: Source[]; observations: Observation[]; audit: Audit[]; constructs?: Construct[]; runs?: Run[] };
 export const emptyState = (): State => ({ grants: [], sources: [], observations: [], audit: [] });
 export class Denied extends Error { statusCode = 403; }
 export class Conflict extends Error { statusCode = 409; }
@@ -45,6 +49,35 @@ export class PsychMap {
     this.state.audit.push({ id: randomUUID(), subject: i.subject, app: i.app, operation, allowed, at: new Date().toISOString() });
   }
   private deny(i: Identity, op: string): never { this.audit(i, op, false); throw new Denied("Access denied"); }
+  private sourceVisible(i:Identity,sourceId:string,purpose:string,processing=false,domainName?:string,cap: z.infer<typeof capability>="read_observations") {
+    const source=this.state.sources.find(s=>s.id===sourceId && s.subject===i.subject);
+    if (!source) return false;
+    if (i.owner) return !processing || source.processingAllowed!==false;
+    if (source.restrictedApps && !source.restrictedApps.includes(i.app)) return false;
+    if (processing && source.processingAllowed===false) return false;
+    const level=sensitivities.indexOf(source.sensitivity ?? "sensitive");
+    return this.state.grants.some(g=>g.subject===i.subject && g.app===i.app && !g.revoked &&
+      Date.parse(g.expiresAt)>Date.now() && g.purposes.includes(purpose) && g.capabilities.includes(cap) &&
+      !!domainName && g.domains.includes(domainName as typeof g.domains[number]) && sensitivities.indexOf(g.maxSensitivity ?? "sensitive")>=level);
+  }
+  private observationVisible(i:Identity,o:Observation,purpose:string) {
+    return o.subject===i.subject && this.sourceVisible(i,o.sourceId,purpose,false,o.domain);
+  }
+  private constructVisible(i:Identity,c:Construct,purpose:string,domains:string[]) {
+    const ids=new Set([...c.evidenceIds,...(c.links ?? []).map(l=>l.observationId)]);
+    return c.subject===i.subject && domains.includes(c.domain) && [...ids].every(id=>{
+      const o=this.state.observations.find(o=>o.id===id);
+      return !!o && domains.includes(o.domain) && o.status!=="rejected" && this.sourceVisible(i,o.sourceId,purpose,false,o.domain,"read_domain");
+    });
+  }
+  restrictSource(i:Identity,id:string,level:Sensitivity,apps:string[]|undefined,processingAllowed:boolean) {
+    if (!i.owner) this.deny(i,"restrict_source");
+    const source=this.state.sources.find(s=>s.id===id && s.subject===i.subject);
+    if (!source) this.deny(i,"restrict_source");
+    if (sensitivities.indexOf(level)<sensitivities.indexOf(source.sensitivity ?? "sensitive")) throw new Error("Restrictions cannot be lowered");
+    source.sensitivity=level;source.restrictedApps=apps;source.processingAllowed=processingAllowed;
+    this.audit(i,"restrict_source",true);return {id,level};
+  }
   private allowed(i: Identity, cap: z.infer<typeof capability>, domains: string[], purpose: string) {
     if (i.owner) return true;
     return this.state.grants.some(g => g.subject === i.subject && g.app === i.app && !g.revoked &&
@@ -76,12 +109,13 @@ export class PsychMap {
     const text = JSON.stringify(data), hash = createHash("sha256").update(text).digest("hex");
     const existing = this.state.sources.find(s => s.subject === i.subject && s.app === i.app && s.externalId === data.external_source_id);
     if (existing) {
-      if (existing.hash !== hash) throw new Conflict("Source ID reused with different content");
+      if (existing.hash !== hash || existing.kind === "conversation") throw new Conflict("Source ID reused with different content");
       return { id: this.state.observations.find(o => o.sourceId === existing.id)!.id, sourceId: existing.id, duplicate: true };
     }
     const source: Source = { id: randomUUID(), subject: i.subject, app: i.app, hash, encrypted: this.vault.seal(text, i.subject), externalId: data.external_source_id, createdAt: new Date().toISOString(), version: 1 };
     this.state.sources.push(source);
-    const observation: Observation = { ...data, id: randomUUID(), subject: i.subject, app: i.app, sourceId: source.id, createdAt: source.createdAt, status: "proposed", engine: "direct-submission-v1" };
+    const observation: Observation = { ...data, id: randomUUID(), subject: i.subject, app: i.app, sourceId: source.id, createdAt: source.createdAt, status: "proposed", engine: "direct-submission-v1",
+      provenance:{attribution:data.observation_type==="ai_generated_inference"?"ai_interpretation":i.owner?"direct_owner_submission":"agent_reported",claimedType:data.observation_type,acquiredAt:source.createdAt} };
     this.state.observations.push(observation);
     return { id: observation.id, sourceId: source.id, duplicate: false };
   }
@@ -95,23 +129,52 @@ export class PsychMap {
       return { sourceId: existing.id, processing: existing.processing };
     }
     const source: Source = { id:randomUUID(), subject:i.subject, app:i.app, hash, encrypted:this.vault.seal(text,i.subject),
-      externalId:data.externalId, createdAt:new Date().toISOString(), version:1, kind:"conversation", processing:"queued" };
+      externalId:data.externalId, createdAt:new Date().toISOString(), version:1, purpose, domain:data.domain, kind:"conversation", processing:"queued" };
     this.state.sources.push(source);
     return { sourceId:source.id, processing:source.processing };
+  }
+  enqueue(i:Identity,id:string,purpose:string) {
+    const source=this.state.sources.find(s=>s.id===id && s.subject===i.subject && s.kind==="conversation");
+    if (!source) this.deny(i,"enqueue");
+    const d=source.domain;
+    if (!d) this.deny(i,"source_domain_missing");
+    this.authorize(i,"request_analysis",[d],purpose);
+    const existing=(this.state.jobs ?? []).find(j=>j.sourceId===id && !["failed","cancelled","permission_revoked"].includes(j.status));
+    if (existing) return {sourceId:id,jobId:existing.id,processing:existing.status};
+    const job:Job={id:randomUUID(),subject:i.subject,sourceId:id,app:i.app,purpose,status:source.processing==="applied"?"applied":"queued",attempts:0};
+    (this.state.jobs ??= []).push(job);
+    return {sourceId:id,jobId:job.id,processing:job.status};
+  }
+  prepareJob(i:Identity,job:Job,external:boolean) {
+    const source=this.state.sources.find(s=>s.id===job.sourceId && s.subject===i.subject && s.kind==="conversation");
+    if (!source) this.deny(i,"prepare_job");
+    const d=source.domain;
+    if (!d) this.deny(i,"source_domain_missing");
+    this.authorize(i,"request_analysis",[d],job.purpose);
+    if (!this.sourceVisible(i,source.id,job.purpose,true,d,"request_analysis")) this.deny(i,"source_processing");
+    if (external && !i.owner) this.deny(i,"external_inference");
+    return sourceInput.parse(JSON.parse(this.vault.open(source.encrypted,i.subject)));
   }
   async processSource(i: Identity, id: string, purpose: string, extractor: Extractor = mockExtractor) {
     const source = this.state.sources.find(s => s.id === id && s.subject === i.subject && s.kind === "conversation");
     if (!source) this.deny(i, "process_source");
+    if (!source.domain) this.deny(i,"source_domain_missing");
+    this.authorize(i, "request_analysis", [source.domain], purpose);
+    if (!this.sourceVisible(i,source.id,purpose,true,source.domain,"request_analysis")) this.deny(i,"source_processing");
     const data = sourceInput.parse(JSON.parse(this.vault.open(source.encrypted, i.subject)));
-    this.authorize(i, "request_analysis", [data.domain], purpose);
     if (extractor.external && !i.owner) this.deny(i, "external_inference");
     if (source.processing === "applied") return { sourceId:id, runId:source.runId, processing:source.processing };
     const extracted = validateExtraction(data, await extractor.extract(data));
     const observations: Observation[] = extracted.map((e) => ({
       statement:e.statement, source_excerpt:e.excerpt, observation_type:e.type, domain:e.domain,
       context:"message:" + e.messageId, external_source_id:data.externalId, id:randomUUID(),
-      subject:i.subject, app:source.app, sourceId:id, createdAt:source.createdAt, status:"proposed", engine:extractor.id + ":" + extractor.version
+      subject:i.subject, app:source.app, sourceId:id, createdAt:source.createdAt, status:"proposed", engine:extractor.id + ":" + extractor.version,
+      provenance:{attribution:"imported_human",claimedType:e.type,messageId:e.messageId,
+        start:data.messages.find(m=>m.id===e.messageId)!.content.indexOf(e.excerpt),
+        end:data.messages.find(m=>m.id===e.messageId)!.content.indexOf(e.excerpt)+e.excerpt.length,
+        acquiredAt:source.createdAt}
     }));
+    for (const o of observations) if (o.provenance) o.provenance.extractionRun=extractor.id+":"+extractor.version;
     const proposals = await mockOrganizer.propose(observations);
     const result = applyProposals(i.subject, observations, proposals, mockOrganizer, this.state.constructs ?? []);
     this.state.observations.push(...observations);
@@ -140,7 +203,7 @@ export class PsychMap {
     this.authorize(i, "request_analysis", [], purpose);
     const observations = this.state.observations.filter(o => o.subject === i.subject && ids.includes(o.id));
     if (observations.length !== new Set(ids).size || !observations.length) this.deny(i, "organize");
-    for (const o of observations) this.authorize(i, "read_observations", [o.domain], purpose);
+    for (const o of observations) {this.authorize(i, "read_observations", [o.domain], purpose); if (!this.observationVisible(i,o,purpose)) this.deny(i,"source_read");}
     const proposals = await mockOrganizer.propose(observations);
     const result = applyProposals(i.subject, observations, proposals, mockOrganizer, this.state.constructs ?? []);
     (this.state.constructs ??= []).push(...result.added);
@@ -149,12 +212,103 @@ export class PsychMap {
   }
   constructs(i: Identity, domains: string[], purpose: string) {
     this.authorize(i, "read_domain", domains, purpose);
-    const visible = (this.state.constructs ?? []).filter(c => c.subject === i.subject && domains.includes(c.domain) &&
+    const visible = (this.state.constructs ?? []).filter(c => this.constructVisible(i,c,purpose,domains) && c.subject === i.subject && domains.includes(c.domain) &&
       c.evidenceIds.every(id => this.state.observations.some(o => o.id === id && o.subject === i.subject && domains.includes(o.domain) && o.status !== "rejected")));
     const ids=new Set(visible.map(c=>c.id));
-    return visible.map(c=>({...c,possibleConflicts:c.possibleConflicts?.filter(id=>ids.has(id))}));
+    return visible.map(c=>({...c,revisions:i.owner?c.revisions:undefined,possibleConflicts:c.possibleConflicts?.filter(id=>ids.has(id))}));
   }
 
+  synthesisInput(i:Identity,domains:string[],purpose:string) {
+    this.authorize(i,"request_analysis",domains,purpose);
+    this.authorize(i,"read_observations",domains,purpose);
+    this.authorize(i,"read_domain",domains,purpose);
+    const observations=this.state.observations.filter(o=>o.subject===i.subject && domains.includes(o.domain) && o.status!=="rejected" && this.observationVisible(i,o,purpose) && this.sourceVisible(i,o.sourceId,purpose,true,o.domain,"request_analysis")).slice(-100);
+    const ids=new Set(observations.map(o=>o.id));
+    const constructs=(this.state.constructs ?? []).filter(c=>c.subject===i.subject && domains.includes(c.domain) && c.evidenceIds.every(id=>ids.has(id))).slice(-50);
+    return {observations,constructs};
+  }
+  applySynthesis(i:Identity,domains:string[],purpose:string,raw:unknown,provider:Pick<SynthesisProvider,"id"|"version">, snapshotIds:string[]) {
+    const {observations,constructs}=this.synthesisInput(i,domains,purpose);
+    const ops=validateOperations(raw,i.subject,observations,constructs);
+    if (ops.some(o=>[...o.evidenceIds,...o.contradictoryIds].some(id=>!snapshotIds.includes(id)))) throw new Error("Evidence changed");
+    const run:Run={id:randomUUID(),subject:i.subject,engine:provider.id,version:provider.version,
+      observationIds:[...new Set(ops.flatMap(o=>[...o.evidenceIds,...o.contradictoryIds]))],constructIds:[],createdAt:new Date().toISOString()};
+    for (const op of ops) {
+      const target=constructs.find(c=>c.id===op.targetId);
+      if (op.operation==="create_construct") {
+        // A rejected or reviewed interpretation cannot be silently restored by reanalysis.
+        if (constructs.some(c=>c.status!=="proposed" && c.evidenceIds.some(id=>op.evidenceIds.includes(id)))) continue;
+        const result=applyProposals(i.subject,observations,[{name:op.description.slice(0,120),description:op.description,
+          domain:op.domain,type:"decision_principle",confidence:"low",contexts:op.conditions,evidenceIds:op.evidenceIds}],
+          {id:provider.id,version:provider.version,propose:async()=>[]},this.state.constructs ?? []);
+        (this.state.constructs ??= []).push(...result.added);
+        for (const c of result.added) {
+          c.runId=run.id;
+          c.links=c.links?.map(l=>({...l,runId:run.id}));
+          c.links?.push(...op.contradictoryIds.map(observationId=>({observationId,relationship:"contradicts" as const,runId:run.id})));
+        }
+        run.constructIds.push(...result.run.constructIds);
+      } else if (op.operation==="qualify_construct" && target?.status==="proposed") {
+        // Keep the existing interpretation intact until the owner reviews the qualification.
+        (this.state.hypotheses ??= []).push({id:randomUUID(),subject:i.subject,statement:op.description,scope:op.domain,
+          explanation:op.reason,alternatives:op.alternatives,evidenceIds:op.evidenceIds,contradictoryIds:op.contradictoryIds,status:"proposed",runId:run.id});
+      } else if (op.operation==="relate" && op.targetId && op.relatedId && op.relationship) {
+        (this.state.relationships ??= []).push({id:randomUUID(),subject:i.subject,sourceId:op.targetId,targetId:op.relatedId,
+          type:op.relationship,evidenceIds:op.evidenceIds,contradictoryIds:op.contradictoryIds,status:"proposed",confidence:"low",frameworkVersion:"1.0",runId:run.id});
+      } else if (op.operation==="hypothesis") {
+        (this.state.hypotheses ??= []).push({id:randomUUID(),subject:i.subject,statement:op.description,scope:op.domain,
+          explanation:op.reason,alternatives:op.alternatives,evidenceIds:op.evidenceIds,contradictoryIds:op.contradictoryIds,status:"proposed",runId:run.id});
+      }
+    }
+    (this.state.runs ??= []).push(run);
+    return {runId:run.id,constructCount:run.constructIds.length};
+  }
+
+  insightGraph(i:Identity,domains:string[],purpose:string) {
+    const constructs=this.constructs(i,domains,purpose).filter(c=>c.status!=="rejected");
+    const ids=new Set(constructs.map(c=>c.id));
+    const visibleEvidence=(id:string)=>{
+      const o=this.state.observations.find(o=>o.id===id);
+      return !!o && domains.includes(o.domain) && this.sourceVisible(i,o.sourceId,purpose,false,o.domain,"read_domain");
+    };
+    const relationships=(this.state.relationships ?? []).filter(r=>r.subject===i.subject && ids.has(r.sourceId) && ids.has(r.targetId) &&
+      [...r.evidenceIds,...r.contradictoryIds].every(visibleEvidence));
+    const hypotheses=(this.state.hypotheses ?? []).filter(h=>h.subject===i.subject &&
+      [...h.evidenceIds,...h.contradictoryIds].every(visibleEvidence));
+    return {constructs,relationships,hypotheses};
+  }
+  exploration(i:Identity,domains:string[],purpose:string) {
+    this.authorize(i,"explore",domains,purpose);
+    const graph=this.insightGraph(i,domains,purpose);
+    return graph.hypotheses.filter(h=>["proposed","disputed","insufficient_evidence"].includes(h.status)).map(h=>({
+      hypothesisId:h.id,uncertainty:h.statement,
+      question:"What circumstances would make this interpretation more or less applicable?",
+      alternatives:h.alternatives,reason:"Clarify the scope of a provisional explanation.",canSkip:true
+    }));
+  }
+  uncertainties(i:Identity,input:unknown) {
+    const q=contextInput.parse(input);
+    return this.modelContext(i,q).map(c=>({id:c.id,interpretationConfidence:c.uncertainty,
+      evidenceCoverage:c.evidenceIds.length===1?"single_source":"multiple_links",
+      predictiveUncertainty:"unknown",contextualUncertainty:"unknown",askWhen:"The situation differs from the recorded context."}));
+  }
+  recentChanges(i:Identity,input:unknown) {
+    const q=contextInput.parse(input);
+    const visible=new Map(this.modelContext(i,q).map(c=>[c.id,c]));
+    return (this.state.constructs ?? []).filter(c=>visible.has(c.id))
+      .map(c=>({id:c.id,status:c.status,statement:c.description,at:c.revisions?.at(-1)?.at ?? c.createdAt}))
+      .sort((a,b)=>b.at.localeCompare(a.at)).slice(0,q.max_items);
+  }
+  reviewHypothesis(i:Identity,id:string,status:Hypothesis["status"],reason:string) {
+    if (!i.owner) this.deny(i,"review_hypothesis");
+    const h=this.state.hypotheses?.find(h=>h.id===id && h.subject===i.subject);
+    if (!h) this.deny(i,"review_hypothesis");
+    const text=JSON.stringify({hypothesisId:id,previous:h.status,status,reason});
+    this.state.sources.push({id:randomUUID(),subject:i.subject,app:i.app,externalId:randomUUID(),
+      hash:createHash("sha256").update(text).digest("hex"),encrypted:this.vault.seal(text,i.subject),
+      createdAt:new Date().toISOString(),version:1});
+    h.status=status;this.audit(i,"review_hypothesis",true);return h;
+  }
   async reprocess(i: Identity, ids: string[], purpose: string) {
     if (!i.owner) this.deny(i, "reprocess");
     this.authorize(i, "request_analysis", [], purpose);
@@ -190,14 +344,20 @@ export class PsychMap {
   submissionStatus(i: Identity, id: string) {
     const source=this.state.sources.find(s=>s.id===id && s.subject===i.subject && (i.owner || s.app===i.app));
     if (!source) this.deny(i,"submission_status");
+    if (!i.owner) {
+      const d=source.domain ?? this.state.observations.find(o=>o.sourceId===id)?.domain;
+      if (!d || !this.allowed(i,"submit_sources",[d],source.purpose ?? this.state.jobs?.find(j=>j.sourceId===id && j.app===i.app)?.purpose ?? ""))
+        this.deny(i,"submission_status");
+      if (!this.sourceVisible(i,id,source.purpose ?? this.state.jobs?.find(j=>j.sourceId===id && j.app===i.app)?.purpose ?? "",false,d,"submit_sources")) this.deny(i,"submission_status");
+    }
     this.audit(i,"submission_status",true);
-    return {sourceId:id,processing:source.processing ?? "applied",runId:source.runId};
+    return {sourceId:id,processing:this.state.jobs?.filter(j=>j.sourceId===id).at(-1)?.status ?? source.processing ?? "applied"};
   }
   modelContext(i: Identity, input: unknown) {
     const q = contextInput.parse(input);
     this.authorize(i, "read_domain", q.domains, q.purpose);
     const terms = q.query.toLowerCase().split(/\W+/).filter(t=>t.length>3);
-    return (this.state.constructs ?? []).filter(c=>c.subject===i.subject && q.domains.includes(c.domain) && c.status!=="rejected" &&
+    return (this.state.constructs ?? []).filter(c=>c.subject===i.subject && q.domains.includes(c.domain) && this.constructVisible(i,c,q.purpose,q.domains) && c.status!=="rejected" &&
       c.evidenceIds.every(id=>this.state.observations.some(o=>o.id===id && o.subject===i.subject && q.domains.includes(o.domain) && o.status!=="rejected")))
       .map(c=>({c,score:terms.filter(t=>(c.name+" "+c.description+" "+c.contexts.join(" ")).toLowerCase().includes(t)).length}))
       .filter(x=>!terms.length || x.score>0).sort((a,b)=>b.score-a.score).slice(0,q.max_items)
@@ -208,8 +368,11 @@ export class PsychMap {
     if (!i.owner) this.deny(i, "delete_source");
     const source = this.state.sources.find(s=>s.id===id && s.subject===i.subject);
     if (!source) this.deny(i, "delete_source");
+    for (const j of this.state.jobs ?? []) if (j.sourceId===id && j.subject===i.subject && j.status!=="applied") {j.status="cancelled"; delete j.lease;}
     const ids = new Set(this.state.observations.filter(o=>o.sourceId===id && o.subject===i.subject).map(o=>o.id));
-    const affected = new Set((this.state.constructs ?? []).filter(c=>c.subject===i.subject && (c.evidenceIds.some(x=>ids.has(x)) || c.revisions?.some(r=>r.correctionSourceId===id))).map(c=>c.id));
+    const affected = new Set((this.state.constructs ?? []).filter(c=>c.subject===i.subject && (c.evidenceIds.some(x=>ids.has(x)) || c.links?.some(l=>ids.has(l.observationId)) || c.revisions?.some(r=>r.correctionSourceId===id))).map(c=>c.id));
+    this.state.relationships=(this.state.relationships ?? []).filter(r=>r.subject!==i.subject || (!affected.has(r.sourceId) && !affected.has(r.targetId) && ![...r.evidenceIds,...r.contradictoryIds].some(x=>ids.has(x))));
+    this.state.hypotheses=(this.state.hypotheses ?? []).filter(h=>h.subject!==i.subject || ![...h.evidenceIds,...h.contradictoryIds].some(x=>ids.has(x)));
     this.state.sources = this.state.sources.filter(s=>s.id!==id);
     this.state.observations = this.state.observations.filter(o=>!ids.has(o.id));
     this.state.constructs = (this.state.constructs ?? []).filter(c=>!affected.has(c.id));
@@ -255,7 +418,7 @@ export class PsychMap {
     const q = contextInput.parse(input);
     this.authorize(i, "read_observations", q.domains, q.purpose);
     const terms = q.query.toLowerCase().split(/\W+/).filter(w => w.length > 3);
-    return this.state.observations.filter(o => o.subject === i.subject && q.domains.includes(o.domain) && o.status !== "rejected")
+    return this.state.observations.filter(o => o.subject === i.subject && q.domains.includes(o.domain) && this.observationVisible(i,o,q.purpose) && o.status !== "rejected")
       .map(o => ({ o, score: terms.filter(t => (o.statement+" "+o.context).toLowerCase().includes(t)).length }))
       .filter(x => !terms.length || x.score > 0).sort((a,b) => b.score-a.score).slice(0,q.max_items)
       .map(({o}) => ({ id: o.id, statement: o.statement, domain: o.domain, context: o.context, status: o.status,
