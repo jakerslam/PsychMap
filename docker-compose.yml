@@ -1,0 +1,13 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: psychmap
+      POSTGRES_PASSWORD: local-development-only
+      POSTGRES_DB: psychmap
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - psychmap-data:/var/lib/postgresql/data
+volumes:
+  psychmap-data:
