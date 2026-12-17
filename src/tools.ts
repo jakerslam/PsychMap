@@ -8,6 +8,14 @@ export function createMcp(run: (op: string, args: Record<string, unknown>) => Pr
     try { return { content: [{ type: "text" as const, text: JSON.stringify(await run(op, args)) }] }; }
     catch { return { isError: true, content: [{ type: "text" as const, text: JSON.stringify({version:1,code:"request_denied_or_invalid"}) }] }; }
   };
+  const correction=observationInput.pick({statement:true,source_excerpt:true,domain:true,external_source_id:true,context:true});
+  const hypothesis=z.object({domain:contextInput.shape.domains.element,statement:z.string().min(1).max(2000),
+    explanation:z.string().min(1).max(2000),alternatives:z.array(z.string().max(500)).max(10),
+    evidenceIds:z.array(z.string().uuid()).min(1).max(20)}).strict();
+  server.registerTool("submit_correction",{description:"Report a correction for owner review.",inputSchema:{correction,purpose:z.string().min(1)}},args=>result("correction",args));
+  server.registerTool("submit_hypothesis",{description:"Propose a scoped, evidence-linked hypothesis.",inputSchema:{hypothesis,purpose:z.string().min(1)}},args=>result("hypothesis",args));
+  server.registerTool("submit_answer",{description:"Submit a human answer as attributed evidence.",inputSchema:{observation:observationInput,purpose:z.string().min(1)}},args=>result("answer",args));
+  server.registerTool("get_context_package",{description:"Retrieve compact contextual interpretations with uncertainty.",inputSchema:contextInput.shape},args=>result("package",args));
   server.registerTool("get_profile",{description:"Retrieve a scoped provisional profile.",inputSchema:contextInput.shape},args=>result("compiled",args));
   server.registerTool("get_uncertainties",{description:"Retrieve qualitative uncertainty for scoped interpretations.",inputSchema:contextInput.shape},args=>result("uncertainties",args));
   server.registerTool("get_recent_changes",{description:"Retrieve current scoped interpretations for review.",inputSchema:contextInput.shape},args=>result("changes",args));

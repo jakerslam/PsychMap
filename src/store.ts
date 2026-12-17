@@ -8,7 +8,7 @@ export function config() {
   if (process.env.NODE_ENV === "production") throw new Error("Production authentication and key management are not configured");
   return new Vault(Buffer.from(key, "hex"));
 }
-const collections = {grant:"grants",source:"sources",observation:"observations",construct:"constructs",run:"runs",audit:"audit",job:"jobs",relationship:"relationships",hypothesis:"hypotheses"} as const;
+const collections = {grant:"grants",source:"sources",observation:"observations",construct:"constructs",run:"runs",audit:"audit",job:"jobs",relationship:"relationships",hypothesis:"hypotheses",plan:"plans",version:"versions"} as const;
 type Kind = keyof typeof collections;
 type Row = {id:string; subject:string};
 function rows(state:State): {kind:Kind; row:Row}[] {
@@ -25,6 +25,7 @@ export class Store {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      await client.query("SELECT set_config('psychmap.subject',$1,true)",[subject]);
       await client.query("INSERT INTO pm_subjects(id) VALUES($1) ON CONFLICT DO NOTHING",[subject]);
       await client.query("SELECT id FROM pm_subjects WHERE id=$1 FOR UPDATE",[subject]);
       const result = await client.query("SELECT kind,id,payload FROM pm_records WHERE subject_id=$1",[subject]);
@@ -47,7 +48,11 @@ export class Store {
       const current=rows(state);
       if (current.some(({row})=>row.subject!==subject)) throw new Error("Cross-subject write");
       const keys=new Set(current.map(({kind,row})=>kind+":"+row.id));
-      // Rebuild relational projections in dependency order inside the subject transaction.
+      const projectedKinds=new Set<Kind>(["source","observation","construct","relationship","grant","run","job"]);
+      const projectionChanged=current.some(({kind,row})=>projectedKinds.has(kind) && original.get(kind+":"+row.id)!==JSON.stringify(row)) ||
+        [...original.keys()].some(key=>projectedKinds.has(key.split(":")[0] as Kind) && !keys.has(key));
+      // Rebuild projections only when their underlying records changed.
+      if (projectionChanged) {
       await client.query("DELETE FROM pm_grants WHERE subject_id=$1",[subject]);
       await client.query("DELETE FROM pm_runs WHERE subject_id=$1",[subject]);
       await client.query("DELETE FROM pm_relationships WHERE subject_id=$1",[subject]);
@@ -55,6 +60,7 @@ export class Store {
       await client.query("DELETE FROM pm_observations WHERE subject_id=$1",[subject]);
       await client.query("DELETE FROM pm_constructs WHERE subject_id=$1",[subject]);
       await client.query("DELETE FROM pm_sources WHERE subject_id=$1",[subject]);
+      }
       for (const key of original.keys()) if (!keys.has(key)) {
         const split=key.indexOf(":");
         await client.query("DELETE FROM pm_records WHERE subject_id=$1 AND kind=$2 AND id=$3",[subject,key.slice(0,split),key.slice(split+1)]);
@@ -65,6 +71,7 @@ export class Store {
           await client.query("INSERT INTO pm_records VALUES($1,$2,$3,$4) ON CONFLICT(subject_id,kind,id) DO UPDATE SET payload=excluded.payload",
             [subject,kind,row.id,this.vault.seal(json,subject)]);
       }
+      if (projectionChanged) {
       for (const s of state.sources) await client.query("INSERT INTO pm_sources VALUES($1,$2,$3,$4)",[subject,s.id,s.externalId,s.app]);
       for (const source of state.sources) if (source.kind==="conversation") {
         const data=JSON.parse(this.vault.open(source.encrypted,subject)) as {messages:{id:string;role:string}[]};
@@ -74,12 +81,13 @@ export class Store {
       for (const r of state.runs ?? []) await client.query("INSERT INTO pm_runs VALUES($1,$2,$3,$4)",[subject,r.id,r.engine,r.version]);
       for (const o of state.observations) await client.query("INSERT INTO pm_observations VALUES($1,$2,$3,$4)",[subject,o.id,o.sourceId,o.domain]);
       for (const c of state.constructs ?? []) await client.query("INSERT INTO pm_constructs VALUES($1,$2,$3)",[subject,c.id,c.domain]);
-      for (const c of state.constructs ?? []) for (const id of new Set([...c.evidenceIds,...(c.links ?? []).map(l=>l.observationId)]))
+      for (const c of state.constructs ?? []) for (const id of new Set([...c.evidenceIds,...(c.dependencyIds ?? []),...(c.links ?? []).map(l=>l.observationId)]))
         await client.query("INSERT INTO pm_evidence_links VALUES($1,$2,$3)",[subject,c.id,id]);
       for (const r of state.relationships ?? []) await client.query("INSERT INTO pm_relationships VALUES($1,$2,$3,$4)",[subject,r.id,r.sourceId,r.targetId]);
       await client.query("DELETE FROM pm_jobs WHERE subject_id=$1",[subject]);
       for (const j of state.jobs ?? []) await client.query("INSERT INTO pm_jobs(subject_id,id,status,available_at) VALUES($1,$2,$3,$4)",
         [subject,j.id,j.status,new Date(j.leaseUntil ?? 0)]);
+      }
       await client.query("COMMIT"); return value;
     } catch(e) { await client.query("ROLLBACK").catch(()=>{}); throw e; } finally { client.release(); }
   }

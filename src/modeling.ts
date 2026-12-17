@@ -11,8 +11,8 @@ export const proposalSchema = z.object({
   evidenceIds: z.array(z.string().uuid()).min(1).max(20)
 }).strict();
 export type Proposal = z.infer<typeof proposalSchema>;
-export type Construct = Proposal & { id: string; subject: string; framework: string; frameworkVersion: string; runId: string; status: "proposed" | "confirmed" | "rejected"; createdAt: string; possibleConflicts?: string[]; links?: {observationId:string; relationship:"supports"|"contradicts"; runId:string}[]; revisions?: {description: string; status: "proposed" | "confirmed" | "rejected"; at: string; correctionSourceId: string}[] };
-export type Run = { id: string; subject: string; engine: string; version: string; observationIds: string[]; constructIds: string[]; createdAt: string };
+export type Construct = Proposal & { id: string; subject: string; framework: string; frameworkVersion: string; runId: string; status: "proposed" | "confirmed" | "rejected"; createdAt: string; possibleConflicts?: string[]; supersededBy?:string[]; dependencyIds?:string[]; sourceDependencyIds?:string[]; parentConstructIds?:string[]; validFrom?:string; links?: {observationId:string; relationship:"supports"|"contradicts"; runId:string}[]; revisions?: {description: string; status: "proposed" | "confirmed" | "rejected"; at: string; correctionSourceId: string}[] };
+export type Run = { rejectedProposals?:{reason:string;operation:unknown}[]; processorVersions?:Record<string,string>; id: string; subject: string; engine: string; version: string; observationIds: string[]; constructIds: string[]; createdAt: string };
 export interface Organizer { id: string; version: string; propose(observations: Observation[]): Promise<Proposal[]> }
 export const mockOrganizer: Organizer = {
   id: "deterministic", version: "1",
@@ -37,7 +37,7 @@ export function applyProposals(subject: string, observations: Observation[], pro
     if (existing.some(c=>c.subject===subject && c.status==="rejected" &&
       (c.name.toLowerCase()===p.name.toLowerCase() || c.evidenceIds.some(id=>p.evidenceIds.includes(id))))) continue;
     const match = [...existing, ...added].find(c => c.subject === subject && c.domain === p.domain && c.type === p.type &&
-      c.name.toLowerCase() === p.name.toLowerCase() && JSON.stringify(c.contexts) === JSON.stringify(p.contexts) && c.status !== "rejected");
+      c.name.toLowerCase() === p.name.toLowerCase() && JSON.stringify(c.contexts) === JSON.stringify(p.contexts) && c.status !== "rejected" && !c.supersededBy?.length);
     if (match) {
       match.links ??= match.evidenceIds.map(observationId=>({observationId,relationship:"supports",runId:match.runId}));
       for (const observationId of p.evidenceIds) {

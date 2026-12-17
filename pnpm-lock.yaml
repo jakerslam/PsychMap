@@ -29,6 +29,9 @@ importers:
       fastify:
         specifier: ^5.6.0
         version: 5.12.10
+      jose:
+        specifier: ^6.3.1
+        version: 6.3.1
       pg:
         specifier: ^8.16.0
         version: 8.23.1

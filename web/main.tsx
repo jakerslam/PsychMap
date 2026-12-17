@@ -4,7 +4,7 @@ import { Graph, type Construct } from "./Graph";
 import "./style.css";
 type Evidence = {sourceId:string; id:string; statement:string; source_excerpt:string; observation_type:string; context:string};
 const domains=["identity","values","motivations","goals","preferences","personality","cognition","decision_making","behavior","communication","beliefs","social_relationships","experiences","competencies","environment","current_state","uncertainty"];
-const tabs=["Overview","Psych Map","Evidence","Hypotheses","Connected Apps","Activity","Developer"] as const;
+const tabs=["Overview","Psych Map","Evidence","Hypotheses","Profile History","Connected Apps","Activity","Developer"] as const;
 function App(){
   const [token,setToken]=useState("owner-a"),[tab,setTab]=useState<string>("Overview");
   const [hypotheses,setHypotheses]=useState<{id:string;statement:string;explanation:string;alternatives:string[];status:string;evidenceIds:string[]}[]>([]);
@@ -13,6 +13,10 @@ function App(){
   const [evidence,setEvidence]=useState<Evidence[]>([]),[text,setText]=useState(""),[domain,setDomain]=useState("preferences");
   const [message,setMessage]=useState(""),[audit,setAudit]=useState<unknown[]>([]),[app,setApp]=useState("writer");
   const [filter,setFilter]=useState(""),[reason,setReason]=useState(""),[output,setOutput]=useState("");
+  const [versions,setVersions]=useState<{id:string;label:string;active:boolean;createdAt:string}[]>([]);
+  const [plans,setPlans]=useState<{id:string;status:string;operation:unknown}[]>([]);
+  const [sources,setSources]=useState<{id:string;category:string;createdAt:string;sensitivity:string}[]>([]);
+  const [mergeTarget,setMergeTarget]=useState("");
   const [sourceId,setSourceId]=useState("");
   const [grants,setGrants]=useState<{id:string;app:string;capabilities:string[];domains:string[];revoked:boolean;expiresAt:string}[]>([]);
   async function api(path:string,body?:unknown,method?:string){
@@ -24,9 +28,11 @@ function App(){
     const data=await api("insights/query",{domains,purpose:"workspace"});
     setItems(data.constructs);setRelationships(data.relationships);setHypotheses(data.hypotheses);
   }
-  const select=useCallback((c:Construct)=>{setSelected(c);setEvidence([]);},[]);
+  const select=useCallback((c:Construct)=>{setSelected(c);setEvidence([]);setReason("");setMergeTarget("");},[]);
   async function inspect(c:Construct){select(c);setEvidence(await api("evidence/inspect",{ids:c.evidenceIds}));}
-  async function navigate(t:string){setTab(t);setSelected(null);setOutput("");await run(async()=>{if(t==="Overview"||t==="Psych Map"||t==="Hypotheses") await refresh();if(t==="Activity") setAudit(await api("audit"));if(t==="Connected Apps") setGrants(await api("grants"));});}
+  async function navigate(t:string){setTab(t);setSelected(null);setOutput("");await run(async()=>{if(t==="Overview"||t==="Psych Map"||t==="Hypotheses") await refresh();if(t==="Evidence") setSources(await api("sources"));
+    if(t==="Profile History"){setVersions(await api("versions"));setPlans(await api("reconciliation"));}
+    if(t==="Activity") setAudit(await api("audit"));if(t==="Connected Apps") setGrants(await api("grants"));});}
   const visible=items.filter(c=>(c.name+" "+c.domain).toLowerCase().includes(filter.toLowerCase()));
   return <div className="shell"><aside><h1>PsychMap</h1><small>Synthetic workspace</small><nav>{tabs.map(t=><button key={t} className={tab===t?"active":""} onClick={()=>void navigate(t)}>{t}</button>)}</nav></aside>
   <main><header><div><small>PERSONAL INTELLIGENCE</small><h2>{tab}</h2></div><label>Development identity <input value={token} onChange={e=>{setToken(e.target.value);setHypotheses([]);setRelationships([]);setItems([]);setSelected(null);setEvidence([]);setOutput("");}}/></label></header>
@@ -38,6 +44,14 @@ function App(){
     {selected&&<section><h3>{selected.name}</h3><p>{selected.description}</p><p>{selected.domain} · {selected.status}</p>
       {relationships.filter(r=>r.sourceId===selected.id||r.targetId===selected.id).map(r=><p key={r.id}>{r.type} · {items.find(c=>c.id===(r.sourceId===selected.id?r.targetId:r.sourceId))?.name}</p>)}{selected.possibleConflicts?.map(id=><button key={id} onClick={()=>void run(()=>inspect(items.find(c=>c.id===id)!))}>Possible conflict: {items.find(c=>c.id===id)?.name}</button>)}
       <button onClick={()=>void run(()=>inspect(selected))}>Inspect evidence</button><button onClick={()=>void run(async()=>{await api("evidence/inspect",{ids:selected.evidenceIds}).then((rows:Evidence[])=>setEvidence(rows));setOutput(JSON.stringify(await api("sources/"+(await api("evidence/inspect",{ids:selected.evidenceIds}))[0].sourceId),null,2));})}>Inspect original source</button>{output&&<pre>{output}</pre>}{evidence.map(e=><blockquote key={e.id}>{e.source_excerpt}<small>{e.observation_type} · {e.context}</small></blockquote>)}
+      <label>Related construct <select value={mergeTarget} onChange={e=>setMergeTarget(e.target.value)}>
+        <option value="">Select for merge</option>{items.filter(c=>c.id!==selected.id && c.domain===selected.domain).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
+      </select></label>
+      <button disabled={!mergeTarget} onClick={()=>void run(async()=>{
+        await api("reconciliation",{purpose:"workspace",operation:{kind:"merge",constructIds:[selected.id,mergeTarget],
+          description:reason||selected.description,reason:"Owner proposed merge"}});
+        setMergeTarget("");setMessage("Merge proposal saved for review");
+      })}>Propose merge</button>
       <label>Revised description <textarea value={reason||selected.description} onChange={e=>setReason(e.target.value)}/></label>
       {(["confirmed","rejected","proposed"] as const).map(d=><button key={d} onClick={()=>void run(async()=>{await api("constructs/"+selected.id+"/review",{decision:d,description:reason||selected.description,reason:"Owner workspace review"});setReason("");setSelected(null);await refresh();setMessage("Revision recorded");})}>{d==="confirmed"?"Confirm":d==="rejected"?"Reject":"Save qualification"}</button>)}</section>}</>}
   {tab==="Evidence"&&<section><h3>Import a conversation</h3><p>Enter a human statement, or a JSON array of messages with id, role (human, assistant, tool), and content.</p>
@@ -53,8 +67,30 @@ function App(){
         status=(await api("sources/"+r.sourceId+"/status")).processing;
         setMessage("Processing: "+status);
       }
+      setSources(await api("sources"));
       setText("");
     })}>Store and process</button><p>Source: {sourceId}</p></section>}
+  {tab==="Evidence"&&<section><h3>Evidence library</h3><button onClick={()=>void run(async()=>setSources(await api("sources")))}>Refresh</button>
+    {sources.map(s=><article key={s.id}><p>{s.category} · {s.sensitivity} · {s.createdAt}</p>
+      <button onClick={()=>void run(async()=>setOutput(JSON.stringify(await api("sources/"+s.id),null,2)))}>Inspect</button>
+      <button onClick={()=>void run(async()=>setOutput(JSON.stringify(await api("sources/"+s.id+"/impact"),null,2)))}>Deletion impact</button>
+      <button onClick={()=>void run(async()=>{if(!window.confirm("Delete this source and dependent records?")) return;
+        await api("sources/"+s.id,undefined,"DELETE");setSources(await api("sources"));setOutput("");})}>Delete</button>
+    </article>)}
+    {output&&<pre>{output}</pre>}</section>}
+  {tab==="Profile History"&&<section><h3>Profile snapshots</h3>
+    <button onClick={()=>void run(async()=>{await api("versions",{label:"Workspace snapshot"});setVersions(await api("versions"));})}>Capture snapshot</button>
+    {versions.map(v=><article key={v.id}><p>{v.label} · {v.createdAt} {v.active&&"· Active"}</p>
+      <button onClick={()=>void run(async()=>{await api("versions/"+v.id+"/activate",{});setVersions(await api("versions"));})}>Activate eligible snapshot</button>
+      {versions[0].id!==v.id&&<button onClick={()=>void run(async()=>setOutput(JSON.stringify(await api("versions/compare",{a:v.id,b:versions[0].id}),null,2)))}>Compare with latest</button>}
+    </article>)}
+    {output&&<pre>{output}</pre>}
+    <h3>Reconciliation proposals</h3>
+    {plans.map(p=><article key={p.id}><pre>{JSON.stringify(p.operation,null,2)}</pre><p>{p.status}</p>
+      {p.status==="proposed"&&[true,false].map(approve=><button key={String(approve)} onClick={()=>void run(async()=>{
+        await api("reconciliation/"+p.id+"/review",{approve});setPlans(await api("reconciliation"));setVersions(await api("versions"));
+      })}>{approve?"Approve":"Reject"}</button>)}</article>)}
+  </section>}
   {tab==="Hypotheses"&&<section><h3>Provisional explanations</h3><button onClick={()=>void run(refresh)}>Refresh</button>
     {hypotheses.length===0&&<p>No hypotheses available.</p>}
     {hypotheses.map(h=><article key={h.id}><h4>{h.statement}</h4><p>{h.explanation} · {h.status}</p>

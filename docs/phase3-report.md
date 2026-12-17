@@ -1,25 +1,43 @@
 # Phase 3 implementation report
 
-## Delivered
+## Architecture and migrations
 
-Subject-scoped PostgreSQL storage, Drizzle schema definitions, migrations 002–004 and a non-destructive legacy importer. Typed projections enforce source and evidence ownership. A leased worker runs extraction outside transactions and rechecks authorization before committing. Provenance includes message offsets and claimed attribution. Source restrictions and grant sensitivity limits gate derived disclosure.
+PsychMap uses encrypted subject-scoped records with relational projections and foreign keys. Migrations 002–006 add source and message, observation, construct, evidence link, relationship, grant, run and job projections, version and reconciliation records, and RLS policies. The legacy importer retains the original envelope, rejects conflicting IDs and supports repeat imports of unchanged records.
 
-The synthesis endpoint supports a deterministic bounded-experiment rule and an optional model organizer. Validated proposals can create constructs, relationships and hypotheses. Qualifications become reviewable hypotheses. The workspace displays relationship edges and allows hypothesis review. MCP processing now returns queued receipts and supports status polling.
+A leased worker performs inference outside the transaction and rechecks permission before persistence. Processing can retry after failure or lease expiry. Source deletion invalidates dependent records and snapshots. An invalidated active snapshot is cleared and cannot be reactivated.
+
+The store still loads all records for one subject and rebuilds projections on relevant writes. Corrections, frameworks and policies are not fully normalized into independent tables. Incremental SQL updates remain necessary for scale.
+
+## Intelligence and review
+
+The extractor validates message attribution and exact excerpts and records offsets. Candidate retrieval is bounded and scoped. The deterministic organizer recognizes bounded experimentation. An optional structured-output LLM organizer can propose constructs, relationships, hypotheses and reconciliation plans. A conservative critic screens a limited set of unsupported claims.
+
+Owner-reviewed plans support merge, split, qualification and temporal revision. Input fingerprints prevent stale approvals. Original constructs, correction sources and dependency references remain available. Snapshots support comparison and activation of unchanged eligible records. They cannot restore deleted evidence or overwrite current corrections.
+
+Semantic entailment, independent corroboration, richer contextual retrieval, general temporal inference and cross-framework correction replay remain incomplete. The critic is a heuristic, and the optional model can still produce invalid or unsupported proposals.
+
+## Privacy and interfaces
+
+Source restrictions, sensitivity screening, category-scoped grants and dependency checks gate disclosure. Screening is conservative keyword detection and requires review. The optional OIDC adapter verifies signed access tokens and explicit client mappings. RLS passed tests with a non-owner, non-superuser role. The default development database role bypasses RLS. See [security](security.md) and [OIDC](oidc.md).
+
+MCP supports scoped context packages, uncertainty, questions, profile retrieval, corrections, hypotheses and answers. The workspace supports source inspection, deletion impact, reviewed merges, snapshot comparison and activation. The mock Proxy demonstration is independent of the actual Proxy service.
 
 ## Validation
 
-Type checking, server and web builds, 14 unit tests and the existing Playwright test passed. PostgreSQL migrations and a legacy import completed locally. A second import stopped on a changed construct as intended. The database check passed concurrent deduplication, rollback and subject isolation. A real MCP SDK client passed initialization, discovery, submission, processing, scoped retrieval and revocation checks against a disposable database.
+Type checking, server and web builds, 18 unit tests, the existing Playwright workflow, PostgreSQL migrations, non-owner RLS checks, concurrent submission and rollback checks, and a real MCP SDK smoke test passed. A fresh synthetic legacy migration preserved sources, corrections, grants, runs and audit records and passed a second import. The original envelope remained intact.
 
-The deterministic benchmark detected its single supported theme for 3 of 5 fictional histories. All emitted evidence references existed. No actual comparative model benchmark was performed.
+The local qwen2.5:0.5b extractor and organizer smoke test passed after constraining output schemas. The comparative run used five fictional histories and six variants. See [evaluation](evaluation.md) for measured results and limitations. The reviewed variant scored 0/5 on the lexical proxy. These results do not establish improved decision alignment.
 
-## Incomplete acceptance criteria
+## Remaining acceptance gaps
 
-Storage still loads a subject envelope and rebuilds projections on writes. Full normalization of corrections, frameworks, versions, policies and retention is pending. Database RLS and production authentication remain absent. Source restrictions are manually increased; automated classification is absent.
+- Fully normalized incremental storage, independent retention policies and robust operational recovery.
+- Live identity-provider interoperability, key rotation, managed keys, protected audit storage and independent security review.
+- Stronger semantic reconciliation and critic evaluation, richer exploration and independently versioned frameworks with correction replay.
+- Broader browser acceptance coverage and a live Proxy integration test.
+- Larger held-out evaluations with independent scoring, uncertainty calibration and meaningful cost measurements.
 
-Semantic reconciliation is narrow. Merge, split, temporal revision, a separate critic, adaptive questions, durable profile snapshots, comparison and rollback remain incomplete. Human rejection is conservatively preserved for existing evidence, but correction replay across frameworks is not implemented. The optional LLM organizer has not been tested with a live model.
-
-MCP includes scoped profile, uncertainty, recent change and optional question retrieval. Correction, hypothesis and answer submission contracts remain incomplete. Exploration uses a single question template. The browser test covers the original import and correction flow only. Proxy integration fixtures and full comparative evaluations remain outstanding. The requested substantial end-to-end demonstration remains incomplete.
+Production startup remains disabled. Use synthetic data only. No clinical validity or production readiness is claimed.
 
 ## Next cycle
 
-Prioritize normalized queries, database isolation and durable correction dependencies, then implement a critic and reviewable merge and split operations. Validate live model outputs against held-out fictional histories. Production requires OIDC, KMS, RLS, operational controls and independent security review. No clinical validity or production readiness is claimed.
+Prioritize incremental storage and policy enforcement, then evaluate a stronger organizer against independently scored held-out scenarios. Add provider interoperability and adversarial privacy testing before any deployment consideration.

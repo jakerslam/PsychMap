@@ -17,3 +17,11 @@ Submission persists sources. An authorized process request enqueues a durable jo
 The extraction adapter validates speaker references and exact excerpts and records offsets. These checks cannot establish semantic entailment. The synthesis endpoint retrieves a bounded authorized set and proposes operations using deterministic rules or an optional OpenAI-compatible model. Operations are validated against current subject, domain and evidence references. The initial rule recognizes bounded experimentation and is deliberately narrow. Proposed relationships and hypotheses remain provisional. Qualifications are stored as hypotheses for review. The operation layer does not yet implement merge, split or temporal revision.
 
 The source vault remains separate from derived records. Rejected constructs block conservative reprocessing of their evidence. Source deletion invalidates affected constructs, relationships, hypotheses and runs. Full versioned snapshots, deletion-aware rollback and independent correction replay remain future work.
+
+## Review and versions
+
+Owner-reviewed reconciliation plans support merge, split, qualification and temporal revision. Plans fingerprint their inputs and refuse stale approval. Original constructs and correction evidence remain addressable, and descendants retain dependency references. The optional model can propose plans for review. The critic rejects a small set of unsupported claim forms and records rejected proposals.
+
+Snapshots capture a representation for comparison. Activation selects eligible live construct IDs and refuses changed or deleted evidence. It never overwrites current corrections. Deletion invalidates affected snapshots and clears an affected active selection. Historical restoration of changed interpretations requires a new reviewed candidate.
+
+Migrations 005–006 add record kinds and row policies. The current store still loads records per subject and rebuilds projections when relevant records change. It needs incremental relational updates for scale.

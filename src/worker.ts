@@ -5,7 +5,7 @@ import { validateExtraction, type Extractor } from "./intelligence.js";
 
 const active=(j:Job)=>["queued","retrying","claimed","processing"].includes(j.status);
 export async function workOnce(store:Store,vault:Vault,extractor:Extractor) {
-  const candidates=await store.pool.query("SELECT subject_id,id FROM pm_jobs WHERE status IN ('queued','retrying','claimed','processing') AND available_at<=now() ORDER BY available_at LIMIT 20");
+  const candidates=await store.pool.query("SELECT * FROM pm_ready_jobs()");
   for (const row of candidates.rows) {
     const subject=String(row.subject_id), lease=randomUUID();
     const claim=await store.transaction(subject,s=>{
