@@ -5,3 +5,10 @@ dist/
 coverage/
 
 .svelte-kit/
+
+web-dist/
+
+.env
+web-dist/
+playwright-report/
+test-results/
